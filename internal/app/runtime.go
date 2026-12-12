@@ -77,6 +77,11 @@ type RuntimeConfig struct {
 	StrictModel bool `json:"strict_model"`
 	// 被降级的号在该模型上冷却多久（分钟），0 = 不记。默认 300（用量窗口 5 小时）。
 	StrictModelCooldownMin int `json:"strict_model_cooldown_min"`
+	// StrictModelRequireUpstream 非空时，只接受上游自报这个名字的结果，
+	// 其余一律当降级重试（受 strict_model 的重试上限约束）。
+	// 典型用法：填 "4 Hydrogen"，表示「没拿到 4 Hydrogen 就重试」。
+	// 空 = 沿用 StrictModel 的默认判定（只看是否等于请求模型的 Upstream/别名）。
+	StrictModelRequireUpstream string `json:"strict_model_require_upstream"`
 	// RetryOnTimeout 决定上游超时（等满 request_timeout_sec）后还重不重试（#70）。
 	// 默认 true 保持原行为；关掉时超时直接报错，不再按 retry_attempts 再等几轮。
 	RetryOnTimeout bool `json:"retry_on_timeout"`
@@ -130,6 +135,7 @@ func initRuntimeConfig() {
 		FirefoxFingerprint:     cfg.FirefoxFingerprint,
 		StrictModel:            cfg.StrictModel,
 		StrictModelCooldownMin: cfg.StrictModelCooldownMin,
+		StrictModelRequireUpstream: cfg.StrictModelRequireUpstream,
 		StreamKeepaliveSec:     cfg.StreamKeepaliveSec,
 		StreamIdleTimeoutSec:   cfg.StreamIdleTimeoutSec,
 	}
@@ -192,6 +198,7 @@ func validateRuntimeConfig(c RuntimeConfig) error {
 		{"proxy_cooldown_min", c.ProxyCooldownMin, 0, 10080},
 		{"max_prompt_bytes", c.MaxPromptBytes, 0, 10000000},
 		{"strict_model_cooldown_min", c.StrictModelCooldownMin, 0, 10080},
+		// strict_model_require_upstream 是字符串，长度上限在下面单独校验
 		{"stream_keepalive_sec", c.StreamKeepaliveSec, 0, 300},
 		{"stream_idle_timeout_sec", c.StreamIdleTimeoutSec, 0, 600},
 	} {

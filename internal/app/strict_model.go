@@ -135,8 +135,20 @@ func pickAccountForModel(mc ModelConfig, exclude map[int64]bool) (*CookieAccount
 // 匿名降级没号可换；已经吐过内容的不能重来（客户端会收到两遍）。
 func retryOnAnotherAccount(res *StreamResult, err error, mc ModelConfig, exclude map[int64]bool) bool {
 	var mde *ModelDowngradedError
-	if !errors.As(err, &mde) || mde.AccountID == 0 {
+	if !errors.As(err, &mde) {
 		return false
+	}
+	// 匿名（AccountID==0）：**不冷却、不换出口，原地立刻重试**。
+	//
+	// 实测依据（2026-12-12，同一 IP 连打 20 次）：降级是**随机**的，不是 IP 的稳定
+	// 属性 —— 17 次拿到 4 Hydrogen、3 次降级，且降级散落在 #1/#8/#11，前后都是成功的。
+	// 所以标记出口冷却只会白白浪费一个好出口：下一发大概率就好了。
+	//
+	// 换出口也没用：同一批出口的降级概率相近，换一个只是再赌一次。
+	// 这里直接返回 true 让上层重试，不记任何状态。
+	if mde.AccountID == 0 {
+		logf("[strict_model] 匿名出口被降级成 %s，原地重试", mde.Reported)
+		return res == nil || (res.Emitted == "" && res.EmittedReasoning == "")
 	}
 	markDowngraded(mde.AccountID, mc)
 	exclude[mde.AccountID] = true
@@ -195,6 +207,23 @@ func modelDowngraded(mc ModelConfig, reported string) bool {
 	got := foldModelName(reported)
 	if want == "" || got == "" {
 		return false
+	}
+	// strict_model_require_upstream 非空时，「想拿到的模型」改由它决定：
+	// 只接受上游自报这个名字（或其带思考档后缀的形式），其余都算降级。
+	// 典型用法是填 "4 Hydrogen" —— 匿名下 Auto 有时给回 3.5 Flash-Lite，
+	// 不把它当失败就会一直返回弱模型。
+	if required := foldModelName(rtCfg().StrictModelRequireUpstream); required != "" {
+		if got == required || strings.HasPrefix(got, required+" ") {
+			return false
+		}
+		// 上游自有别名（如 3.1 Pro ↔ 4 Neon）仍然放行
+		for _, alias := range mc.UpstreamAliases {
+			name := foldModelName(alias)
+			if name == required && (got == name || strings.HasPrefix(got, name+" ")) {
+				return false
+			}
+		}
+		return true
 	}
 	// 上游切到了生图 / 音乐后端：不是额度降级，换号只会重复生成（#105）
 	if reportedMediaTool(reported) != 0 {

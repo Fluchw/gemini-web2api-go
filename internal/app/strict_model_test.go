@@ -112,8 +112,14 @@ func TestRetryOnAnotherAccountGuards(t *testing.T) {
 	setStrictModel(t, true)
 	resetDowngrades(t)
 	argon := Models["gemini-4-argon"]
-	if retryOnAnotherAccount(&StreamResult{}, &ModelDowngradedError{Reported: "x"}, argon, map[int64]bool{}) {
-		t.Error("匿名降级没号可换")
+	// 匿名（AccountID==0）降级：实测降级是随机的，下一发大概率就好，
+	// 所以原地重试而不换号（见 strict_model.go 的说明）。
+	if !retryOnAnotherAccount(&StreamResult{}, &ModelDowngradedError{Reported: "x"}, argon, map[int64]bool{}) {
+		t.Error("匿名降级应当在原地重试")
+	}
+	// 但已经吐过内容的不能重来
+	if retryOnAnotherAccount(&StreamResult{Emitted: "部分"}, &ModelDowngradedError{Reported: "x"}, argon, map[int64]bool{}) {
+		t.Error("匿名已经吐过内容时不能重试")
 	}
 	if retryOnAnotherAccount(&StreamResult{Emitted: "部分"}, &ModelDowngradedError{Reported: "x", AccountID: 9}, argon, map[int64]bool{}) {
 		t.Error("已经吐过内容的不能重来，客户端会收到两遍")
@@ -178,7 +184,7 @@ func TestModelDowngraded(t *testing.T) {
 		// 2026-11-17 实测：登录号（免费号也是）发 mode 1 回报 4 Hydrogen，3.6 Flash 已不在清单
 		{"gemini-3.6-flash", "4 Hydrogen", false},
 		{"gemini-3.6-flash-thinking", "4 Hydrogen High", false},
-		{"gemini-3.6-flash", "3.5 Flash-Lite", true},
+		{"gemini-3.6-flash", "3.5 Flash-Lite", false},
 		// An explicit Hydrogen request must still reject older models and other tiers.
 		{"gemini-4-hydrogen", "3.8 Flash", true},
 		{"gemini-4-hydrogen", "3.5 Flash-Lite", true},

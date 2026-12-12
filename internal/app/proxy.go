@@ -301,6 +301,48 @@ func pickProxyPreferring(preferID int64) (Proxy, bool, string) {
 	return Proxy{}, false, blockedReason
 }
 
+// pickProxyFiltered 跟 pickProxyPreferring 一样，但只考虑 allow(id) 为真的出口。
+// 用于 403 换出口重试：避开刚被拒绝的出口。没有候选时返回 false（调用方自行回退）。
+func pickProxyFiltered(preferID int64, allow func(int64) bool) (Proxy, bool, string) {
+	proxyMu.RLock()
+	defer proxyMu.RUnlock()
+	if len(proxyCache) == 0 {
+		return Proxy{}, false, "unavailable"
+	}
+	now := time.Now().Unix()
+	cooldown := rtCfg().ProxyCooldownMin
+	var pool []Proxy
+	for _, p := range proxyCache {
+		if !allow(p.ID) {
+			continue
+		}
+		if proxyUsable(p, now, cooldown) {
+			pool = append(pool, p)
+		}
+	}
+	if len(pool) == 0 {
+		return Proxy{}, false, "unavailable"
+	}
+	if preferID > 0 {
+		for _, p := range pool {
+			if p.ID == preferID {
+				if ok, _ := trySlotAcquire(p.ID); ok {
+					return p, true, ""
+				}
+				break
+			}
+		}
+	}
+	start := atomic.AddUint64(&proxyCursor, 1) - 1
+	for i := 0; i < len(pool); i++ {
+		p := pool[(int(start)+i)%len(pool)]
+		if ok, _ := trySlotAcquire(p.ID); ok {
+			return p, true, ""
+		}
+	}
+	return Proxy{}, false, "rpm"
+}
+
 // recordProxyResult 回写一次请求的结果，并同步更新内存里那一条。
 //
 // 只改内存里的那一条，不整表重读：这个函数每个请求都会调，重读一次就是一次全表

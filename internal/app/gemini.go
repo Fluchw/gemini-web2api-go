@@ -152,8 +152,13 @@ func (mc ModelConfig) thinkWire() int {
 var Models = map[string]ModelConfig{
 	// 匿名时：mode 1 固定回 3.5 Flash-Lite，mode 6 是 Auto（按问题在 4 Hydrogen 和 3.5 Flash-Lite 之间挑）。
 	// 默认模型匿名走 Auto，至少有机会拿到 Hydrogen；flash-lite 匿名走 mode 1，名实相符。
-	"gemini-3.6-flash":      {HexID: hexFlash36, Mode: 1, AnonMode: 6, Upstream: "3.6 Flash", UpstreamAliases: []string{"4 Hydrogen"}, Desc: "Default Flash route: 4 Hydrogen when signed in; anonymously the web app's Auto (4 Hydrogen or 3.5 Flash-Lite, picked per question)"},
-	"gemini-3.5-flash-lite": {HexID: hexFlashLite, Mode: 6, AnonMode: 1, Upstream: "3.5 Flash-Lite", Desc: "Fastest, lightweight (anonymous; signed-in free accounts get 4 Hydrogen instead)"},
+	"gemini-3.6-flash":      {HexID: hexFlash36, Mode: 1, AnonMode: 6, Upstream: "3.6 Flash", UpstreamAliases: []string{"4 Hydrogen", "3.5 Flash-Lite"}, Desc: "Default Flash route: 4 Hydrogen when signed in; anonymously the web app's Auto (4 Hydrogen or 3.5 Flash-Lite, picked per question)"},
+	// 2026-12-13：原来 AnonMode=1（匿名固定 3.5 Flash-Lite），而上游 Auto 会给
+	// 4 Hydrogen，开 strict_model 时被判降级回 429 —— 那是「请求轻量版却拿到更强版」
+	// 的假失败。现在改成和 gemini-3.6-flash 一致：匿名走 Auto（mode 6），
+	// 并把 Auto 可能给出的两种模型都列为可接受结果。实测简单问题下 Auto 也是
+	// 17/20 给 4 Hydrogen，所以两个模型匿名表现基本一致。
+	"gemini-3.5-flash-lite": {HexID: hexFlashLite, Mode: 6, AnonMode: 6, Upstream: "3.5 Flash-Lite", UpstreamAliases: []string{"4 Hydrogen"}, Desc: "Fastest, lightweight; anonymously the web app's Auto (4 Hydrogen or 3.5 Flash-Lite)"},
 	// 3.1 Pro 的位置（mode 3）现在是 4 Neon（2026-11-19 Ultra 号实测回报 "4 Neon"）。名字留着兼容老配置，
 	// 跟 gemini-4-neon 是同一条路由。11-16 那次 mode 3 在 Ultra 号上回报 3.5 Flash-Lite，当时清单里还没有 Neon。
 	"gemini-3.1-pro": {HexID: hexPro31, Mode: 3, Upstream: "3.1 Pro", UpstreamAliases: []string{"4 Neon"}, Desc: "alias of gemini-4-neon (upstream replaced 3.1 Pro with 4 Neon); needs a signed-in PAID/Ultra Google account"},
@@ -353,6 +358,9 @@ type StreamResult struct {
 	UpstreamModel string
 	ProxyID       int64
 	ProxyName     string
+	// Forbidden 表示这次请求被上游以 403 直接拒绝（通常是出口 IP 被拉黑）。
+	// 上层据此换一个出口重试，而不是在同一个坏 IP 上反复重试。
+	Forbidden bool
 	// 用了 cookie 池里的哪个账号，0 = 匿名。失败的请求也要带上——
 	// 排查"加了 cookie 就大面积失败"时，最需要知道的正是失败那条用的哪个号。
 	AccountID    int64
@@ -392,6 +400,21 @@ func (e *RateLimitError) Error() string {
 // 全满返回 *RateLimitError。
 //
 // 调用方拿到 (proxy, ok=true) 必须配 deferred releaseSlot()。
+// acquireSlotSkipping 是 acquireSlot 的扩展：优先避开 skip 里的出口。
+//
+// 用途是 403 换出口重试：某个出口被 Google 直接回 403（通常是该 IP 已被拉黑），
+// 这个请求就换一个出口再发。skip 全部不可用时回落到正常调度——宁可再试一次坏出口，
+// 也好过直接失败；真正的失败由外层重试次数兜底。
+func acquireSlotSkipping(preferProxyID int64, skip map[int64]bool) (Proxy, bool, error) {
+	if len(skip) == 0 {
+		return acquireSlot(preferProxyID)
+	}
+	if p, ok, _ := pickProxyFiltered(preferProxyID, func(id int64) bool { return !skip[id] }); ok {
+		return p, true, nil
+	}
+	return acquireSlot(preferProxyID)
+}
+
 func acquireSlot(preferProxyID int64) (Proxy, bool, error) {
 	// 1. 先试代理池（如果配了）
 	proxyMu.RLock()
@@ -555,10 +578,13 @@ func streamGenerateWithFiles(prompt, latest string, mc ModelConfig, pending []pe
 	// strict_model 换号：被降级的号记冷却、本次排除，换下一个号重来。上限跟 XSRF 换号
 	// 一样是 maxCookieTries——连着几个号都降级，说明池子整体见底，不是撞上个别号。
 	exclude := map[int64]bool{}
+	// skipProxy 记住本请求里被 Google 直接回 403 的出口。403 通常意味着这个 IP
+	// 已被拉黑，在同一个出口上重试没有意义，必须换一个出口再发。
+	skipProxy := map[int64]bool{}
 	var res *StreamResult
 	var err error
 	for try := 0; try < maxCookieTries; try++ {
-		next, nextErr := streamGenerateOnce(prompt, latest, mc, pending, onDelta, onReasoning, exclude)
+		next, nextErr := streamGenerateOnce(prompt, latest, mc, pending, onDelta, onReasoning, exclude, skipProxy)
 		var exhausted *ModelDowngradedError
 		if try > 0 && errors.As(nextErr, &exhausted) && exhausted.Reported == "" {
 			// 换号时已经没号可挑：报上一个号真实的降级（带自报模型名），补上解冻时间
@@ -569,6 +595,13 @@ func streamGenerateWithFiles(prompt, latest string, mc ModelConfig, pending []pe
 			return res, err
 		}
 		res, err = next, nextErr
+		// 403：换出口重试。只换出口、不换号（匿名本来也没号可换）。
+		// 已经吐过内容的不重试（客户端会收到两遍），这条由下面的 retryOnAnotherAccount 一并兜底。
+		if next.IsForbidden() && next.ProxyID > 0 && (next.Emitted == "" && next.EmittedReasoning == "") {
+			skipProxy[next.ProxyID] = true
+			logf("[proxy] 出口 #%d(%s) 回 403，换出口重试", next.ProxyID, next.ProxyName)
+			continue
+		}
 		if !retryOnAnotherAccount(res, err, mc, exclude) {
 			return res, err
 		}
@@ -576,8 +609,13 @@ func streamGenerateWithFiles(prompt, latest string, mc ModelConfig, pending []pe
 	return res, err
 }
 
+// IsForbidden 表示这次请求被上游直接以 403 拒绝（通常是出口 IP 被拉黑）。
+func (r *StreamResult) IsForbidden() bool {
+	return r != nil && r.Forbidden
+}
+
 func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pendingUpload,
-	onDelta, onReasoning func(string), exclude map[int64]bool) (*StreamResult, error) {
+	onDelta, onReasoning func(string), exclude map[int64]bool, skipProxy map[int64]bool) (*StreamResult, error) {
 	var files []fileRef
 
 	// 先挑号，再按它上次绑的出口挑代理 —— 同一个账号要尽量固定从同一个 IP 出去，
@@ -620,7 +658,8 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	}
 
 	// 通过限流器拿一个 slot（代理或直连）。所有 slot 满 → 直接 429。
-	p, slotOK, slotErr := acquireSlot(preferProxy)
+	// skipProxy 是本次请求里已经因 403 被判定为坏掉的出口，换出口重试时要避开它们。
+	p, slotOK, slotErr := acquireSlotSkipping(preferProxy, skipProxy)
 	// strict_proxy_binding：这个号绑的出口用不上，就换一个号（它有自己的出口），不换 IP。
 	// 换不到号就报绑定出口不可用（429），不能落到 pickAccountForModel 的「全池降级」那个错。
 	var bindErr *RateLimitError
@@ -1032,6 +1071,14 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 			lastStatus = statusCode
 			if pickedOK {
 				recordProxyResult(picked.ID, false, lastErr.Error())
+			}
+			// 403 是出口 IP 被拉黑，同出口重试没意义：直接返回让上层换出口。
+			// 不算进本层的 attempt 预算 —— 那个预算是给瞬时抖动用的。
+			if statusCode == 403 {
+				res, _ := attrib(nil)
+				res.Forbidden = true
+				res.TotalMs = time.Since(t0).Milliseconds()
+				return res, lastErr
 			}
 			if tracker.emitted != "" || rtracker.emitted != "" {
 				break

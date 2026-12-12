@@ -359,6 +359,10 @@ func TestReplaceRetiredDefault(t *testing.T) {
 func TestModelNeedsLogin(t *testing.T) {
 	anon := map[string]bool{"gemini-3.6-flash": true, "gemini-3.5-flash-lite": true}
 	for name, mc := range Models {
+		// Retired 模型不进 availableModels，modelNeedsLogin 对它们没有意义。
+		if mc.Retired != "" {
+			continue
+		}
 		want := !anon[name]
 		if got := modelNeedsLogin(mc); got != want {
 			t.Errorf("%s: modelNeedsLogin=%v want %v", name, got, want)
@@ -528,7 +532,7 @@ func TestFailureReplyInLine(t *testing.T) {
 func TestAnonWireMode(t *testing.T) {
 	for name, want := range map[string][2]int{
 		"gemini-3.6-flash":      {6, 1},
-		"gemini-3.5-flash-lite": {1, 6},
+		"gemini-3.5-flash-lite": {6, 6},
 		"gemini-4-hydrogen":     {1, 1},
 		"gemini-4-neon":         {3, 3},
 	} {
