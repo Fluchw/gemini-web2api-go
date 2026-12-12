@@ -34,6 +34,8 @@ type RuntimeConfig struct {
 	// ProxyCooldownMin 是代理连续失败熔断后隔多久放回池子，单位分钟。
 	// 0 = 不恢复（熔断即永久除名，要手动重置）。默认按实测的封禁恢复时长取 120。
 	ProxyCooldownMin int `json:"proxy_cooldown_min"`
+	// ProxyFailThreshold 是代理连续失败几次就熔断，默认 5。见 proxyUsable。
+	ProxyFailThreshold int `json:"proxy_fail_threshold"`
 	// FallbackDirect 决定代理池一个出口都用不上时是退回直连还是直接 429。
 	// 默认 false：配了代理池就意味着不想暴露本机 IP，悄悄直连会把这个前提废掉。
 	FallbackDirect bool `json:"fallback_direct"`
@@ -120,6 +122,7 @@ func initRuntimeConfig() {
 		GeminiBL:        cfg.GeminiBL,
 
 		ProxyCooldownMin:   cfg.ProxyCooldownMin,
+		ProxyFailThreshold: cfg.ProxyFailThreshold,
 		FallbackDirect:     cfg.FallbackDirect,
 		StrictProxyBinding: cfg.StrictProxyBinding,
 		FallbackAnon:       cfg.FallbackAnon,
@@ -196,6 +199,7 @@ func validateRuntimeConfig(c RuntimeConfig) error {
 		{"per_ip_rph", c.PerIPRPH, 0, 100000},
 		{"retention_days", c.RetentionDays, 1, 3650},
 		{"proxy_cooldown_min", c.ProxyCooldownMin, 0, 10080},
+		{"proxy_fail_threshold", c.ProxyFailThreshold, 1, 100},
 		{"max_prompt_bytes", c.MaxPromptBytes, 0, 10000000},
 		{"strict_model_cooldown_min", c.StrictModelCooldownMin, 0, 10080},
 		// strict_model_require_upstream 是字符串，长度上限在下面单独校验

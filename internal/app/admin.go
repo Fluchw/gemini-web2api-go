@@ -563,8 +563,9 @@ func handleAdminTest(w http.ResponseWriter, r *http.Request) {
 	useDirect := false
 	if proxyIDStr == "" {
 		// 自动模式：仿照 acquireSlot 优先代理池里第一个 enabled
+		threshold := proxyFailThresholdNow()
 		for _, p := range listProxies() {
-			if p.Enabled && p.FailCount < 5 {
+			if p.Enabled && p.FailCount < threshold {
 				proxyURL = p.URL
 				proxyName = p.Name
 				proxyID = p.ID

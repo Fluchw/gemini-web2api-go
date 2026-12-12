@@ -67,8 +67,18 @@ func loadProxies() {
 	proxyMu.Unlock()
 }
 
-// 连续失败到这个次数就把代理熔断，等冷却期过了再放回池子。
+// proxyFailThreshold 是「连续失败几次熔断」的内置默认值（=5，保持旧行为）。
+// 实际生效值取运行时配置 proxy_fail_threshold，见 proxyFailThresholdNow。
 const proxyFailThreshold = 5
+
+// proxyFailThresholdNow 返回当前生效的熔断失败阈值。
+// 运行时配置里没给（<=0，比如老配置或测试里零值构造的 rtVal）时退回内置默认值。
+func proxyFailThresholdNow() int {
+	if n := rtCfg().ProxyFailThreshold; n > 0 {
+		return n
+	}
+	return proxyFailThreshold
+}
 
 // proxyUsable 判断这条代理现在能不能用。
 //
@@ -77,12 +87,14 @@ const proxyFailThreshold = 5
 // 清零 —— 只能去面板手动重置。冷却期从 last_used（也就是最后一次尝试）算起，
 // 放回去再失败一次就重新计时。
 //
+// 阈值和 cooldownMin 都是可配的：阈值读运行时配置 proxy_fail_threshold（默认 5），
+// cooldownMin 由调用方传入（就是 rtCfg().ProxyCooldownMin）。
 // cooldownMin<=0 表示关掉冷却，退回"熔断即永久除名"的旧行为。
 func proxyUsable(p Proxy, now int64, cooldownMin int) bool {
 	if !p.Enabled {
 		return false
 	}
-	if p.FailCount < proxyFailThreshold {
+	if p.FailCount < proxyFailThresholdNow() {
 		return true
 	}
 	if cooldownMin <= 0 {

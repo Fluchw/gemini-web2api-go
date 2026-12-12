@@ -31,12 +31,18 @@ API_KEY_FILE="${GW2A_KEY_FILE:-/tmp/gw2a-key}"
 HEALTH_URL="http://127.0.0.1:${PORT}/v1/models"
 WAIT_SECONDS=60
 
-# 绑定地址：本机 + tailscale + 公网网卡（公网由 iptables 白名单限制来源）
-BIND_ADDRS=(
-    "127.0.0.1"
-    "100.64.173.41"
-    "142.249.167.6"
-)
+# host 网络模式：容器直接用宿主网络栈。
+#
+# 为什么必须用 host 而不是 bridge（2026-12-13 实测）：
+#   走 bridge 时上游恒回空内容帧（HTTP 200 但只有结束帧），8/8 全失败；
+#   切 host 后 8/8 全成功。README:832 记过这个坑——
+#   「Docker 用默认 bridge 网络时上游可能返回空内容（Google 拒绝某些 NAT 段）」。
+#   即使请求经过 resin 代理，TLS 握手的源地址仍是容器 NAT 段（172.17.x.x），Google 认这个。
+#
+# 代价：-p 端口映射在 host 模式下无效，程序监听 0.0.0.0，来源限制必须靠 iptables。
+#   注意 host 模式流量走 INPUT 链，不是 DOCKER-USER（后者只处理 docker 转发的流量）。
+NETWORK_MODE="host"
+LISTEN_HOST="0.0.0.0"
 
 CHECK_ONLY=0
 NO_BACKUP=0
@@ -143,18 +149,13 @@ OLD_IMAGE=$(docker inspect "$CONTAINER" --format '{{.Config.Image}}' 2>/dev/null
 
 docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
 
-PORT_ARGS=()
-for addr in "${BIND_ADDRS[@]}"; do
-    PORT_ARGS+=(-p "${addr}:${PORT}:${PORT}")
-done
-
 docker run -d --name "$CONTAINER" --restart unless-stopped \
-    "${PORT_ARGS[@]}" \
+    --network "$NETWORK_MODE" \
     -v "${VOLUME}:/data" \
     -e TZ=Asia/Shanghai \
     -e ADMIN_TOKEN="$ADMIN_TOKEN" \
     "$IMAGE" --db /data/gemini.db --port "$PORT" >/dev/null
-ok "容器已重建（绑定 ${#BIND_ADDRS[@]} 个地址）"
+ok "容器已重建（网络模式 $NETWORK_MODE，监听 ${LISTEN_HOST}:${PORT}）"
 
 # ---------- 6) 等待就绪 ----------
 step "6) 等待就绪（最多 ${WAIT_SECONDS}s）"
@@ -191,11 +192,17 @@ else
 fi
 
 # 7c. 三个监听地址都在
-LISTEN_COUNT=$(ss -lntp 2>/dev/null | grep -c ":$PORT ")
-if [ "$LISTEN_COUNT" -ge "${#BIND_ADDRS[@]}" ]; then
-    ok "监听地址 ${LISTEN_COUNT} 个（预期 ${#BIND_ADDRS[@]}）"
+if ss -lntp 2>/dev/null | grep -q ":$PORT "; then
+    ok "端口 $PORT 已监听"
 else
-    warn "监听地址只有 ${LISTEN_COUNT} 个（预期 ${#BIND_ADDRS[@]}），检查绑定"
+    err "端口 $PORT 未监听"; exit 1
+fi
+# host 模式靠 INPUT 链限制来源；缺了等于服务裸奔在公网
+if iptables -L INPUT -n 2>/dev/null | grep -q "dpt:$PORT"; then
+    ok "INPUT 链白名单在位"
+else
+    warn "INPUT 链没有 $PORT 白名单！host 模式下这是公网直通"
+    warn "修复：$PWD/whitelist-gw2a.sh"
 fi
 
 # 7d. API 可用
