@@ -239,6 +239,7 @@ func recordRequest(endpoint, model, prompt, response string, res *StreamResult, 
 			r.ProxyID = &res.ProxyID
 		}
 		r.ProxyName = res.ProxyName
+		r.EgressIP = res.EgressIP
 		if res.AccountID > 0 {
 			r.AccountID = &res.AccountID
 		}

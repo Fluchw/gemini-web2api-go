@@ -358,6 +358,10 @@ type StreamResult struct {
 	UpstreamModel string
 	ProxyID       int64
 	ProxyName     string
+	// EgressIP 是这次请求实际出网用的 IP（来自 resin 在 SOCKS5 应答 BND.ADDR
+	// 里回填的节点出口 IP）。空 = 没拿到（直连、或代理不支持回填）。
+	// 排查「是不是某个出口被 Google 拉黑」时靠它定位。
+	EgressIP string
 	// Forbidden 表示这次请求被上游以 403 直接拒绝（通常是出口 IP 被拉黑）。
 	// 上层据此换一个出口重试，而不是在同一个坏 IP 上反复重试。
 	Forbidden bool
@@ -654,6 +658,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		return &StreamResult{
 			AccountID: cookieID, AccountLabel: cookieLabel,
 			ProxyID: picked.ID, ProxyName: picked.Name,
+			EgressIP: egressIPForRequest(picked),
 		}, err
 	}
 
@@ -1102,11 +1107,17 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		// exists, treat it as accepted and let fetchMediaArtifacts poll hNvQHb.
 		if !hasContentFrame(string(raw)) && !videoAccepted(mc.Tool, string(raw)) {
 			lastErr = fmt.Errorf("upstream returned no content frame (raw %d bytes)", len(raw))
-			if pickedOK {
-				// 记进代理健康度：1155 跟出口质量强相关（干净出口 60+ 次 0 发生，
-				// 脏出口一天约 9 次），连续踩中说明这个出口该歇了。
-				recordProxyResult(picked.ID, false, lastErr.Error())
-			}
+			// **不记进代理健康度**（2026-12-13 改）。
+			//
+			// 原注释说 1155 跟出口质量强相关，但实测下来这条不成立：
+			// · 同一批出口用 /app 页面探测 7/8 通过，对话接口却整片空帧；
+			// · 关掉 strict_model 时同样的出口能连续成功 10/10；
+			// · 打开 strict_model_require_upstream 后，空帧随重试次数暴涨。
+			//
+			// 也就是说空帧主要是「上游这次不肯生成内容」或「我们自己重试太密」，
+			// 不是出口坏了。把它计入熔断的直接后果是：一个正常的出口被重试打满
+			// fail_count 后整片拉黑，随后所有请求都 proxy_unavailable —— 比空帧本身更糟。
+			// 真要跟踪出口质量，看 last_error 和请求记录就够了。
 			if tracker.emitted != "" || rtracker.emitted != "" {
 				break
 			}
@@ -1140,6 +1151,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 			UpstreamModel:    extractUpstreamModel(string(raw)),
 			ProxyID:          picked.ID,
 			ProxyName:        picked.Name,
+			EgressIP:         egressIPForRequest(picked),
 			AccountID:        cookieID,
 			AccountLabel:     cookieLabel,
 			TTFBMs:           ttfb,

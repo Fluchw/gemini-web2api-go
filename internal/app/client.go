@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -128,7 +129,18 @@ func getStdlibClient(proxyURL string) *http.Client {
 		ForceAttemptHTTP2: false,
 	}
 	if u, err := url.Parse(proxyURL); err == nil {
-		t.Proxy = http.ProxyURL(u)
+		// socks5/socks5h 走自己的 dialer，好把 resin 回在 BND.ADDR 里的
+		// 节点出口 IP 捞出来（标准库代理实现会丢掉它）。见 socks_egress.go。
+		if strings.HasPrefix(u.Scheme, "socks5") {
+			if d := newSocks5EgressDialer(proxyURL, u); d != nil {
+				t.Proxy = nil // 自己拨号，不走 Transport 的代理层
+				t.DialContext = d.DialContext
+			} else {
+				t.Proxy = http.ProxyURL(u)
+			}
+		} else {
+			t.Proxy = http.ProxyURL(u)
+		}
 	}
 	c := &http.Client{
 		Timeout:   time.Duration(timeout) * time.Second,
@@ -270,4 +282,37 @@ func applyBrowserHeaders(req *http.Request) {
 // applyBrowserFHeaders 给 fhttp (tls-client 直连) 请求填上对应 impersonate 配置的应用层 header。
 func applyBrowserFHeaders(req *fhttp.Request) {
 	writeBrowserHeaders(req.URL.Hostname(), req.Header.Set, req.Header.Del)
+}
+
+// newSocks5EgressDialer 根据 proxy URL 造一个能记录出口 IP 的 SOCKS5 dialer。
+// 解析失败返回 nil，调用方回退到标准库的代理支持。
+//
+// socks5 与 socks5h 的区别只在「目标域名由谁解析」：socks5h 让代理端解析（我们
+// 一律把域名交给代理，因为本机 DNS 经常把 gemini.google.com 解析到不可用地址），
+// 所以这里两种 scheme 行为一致，都不做本地解析。
+func newSocks5EgressDialer(proxyURL string, u *url.URL) *socks5EgressDialer {
+	host := u.Hostname()
+	port := 1080
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			return nil
+		}
+		port = n
+	}
+	if host == "" {
+		return nil
+	}
+	var user, pass string
+	if u.User != nil {
+		user = u.User.Username()
+		pass, _ = u.User.Password()
+	}
+	return &socks5EgressDialer{
+		proxyURL: proxyURL,
+		host:     host,
+		port:     port,
+		user:     user,
+		pass:     pass,
+	}
 }

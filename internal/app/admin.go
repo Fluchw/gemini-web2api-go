@@ -281,6 +281,7 @@ func handleAdminRequests(w http.ResponseWriter, r *http.Request) {
 	status := r.URL.Query().Get("status")
 
 	q := `SELECT id, ts, model, COALESCE(upstream_model,''), COALESCE(proxy_id,0), COALESCE(proxy_name,''),
+        COALESCE(egress_ip,''),
         COALESCE(account_id,0), COALESCE(account_label,''),
         status, COALESCE(error,''), COALESCE(ttfb_ms,0), total_ms,
         prompt_chars, response_chars, prompt_tokens, output_tokens,
@@ -308,9 +309,10 @@ func handleAdminRequests(w http.ResponseWriter, r *http.Request) {
 	var list []map[string]interface{}
 	for rows.Next() {
 		var id, ts, proxyID, acctID, ttfb, totalMs int64
-		var model, upstreamModel, proxyName, acctLabel, errStr, endpoint string
+		var model, upstreamModel, proxyName, egressIP, acctLabel, errStr, endpoint string
 		var status, promptC, respC, promptT, outT, stream int
 		if err := rows.Scan(&id, &ts, &model, &upstreamModel, &proxyID, &proxyName,
+			&egressIP,
 			&acctID, &acctLabel,
 			&status, &errStr, &ttfb, &totalMs,
 			&promptC, &respC, &promptT, &outT,
@@ -324,6 +326,7 @@ func handleAdminRequests(w http.ResponseWriter, r *http.Request) {
 			"upstream_model": upstreamModel,
 			"proxy_id":       proxyID,
 			"proxy_name":     proxyName,
+			"egress_ip":      egressIP,
 			"account_id":     acctID,
 			"account_label":  acctLabel,
 			"status":         status,

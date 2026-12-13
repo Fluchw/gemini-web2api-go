@@ -12,7 +12,7 @@
 | 镜像 | `gemini-web2api:local`（从源码构建） |
 | 容器 | `gw2a`，`restart=unless-stopped` |
 | 数据卷 | `gw2a-data` → `/data` |
-| 管理面板 | `http://127.0.0.1:8083/admin`，token `gw2a-admin-dev` |
+| 管理面板 | `http://127.0.0.1:8083/admin`，token `saber520` |
 | API key | 存在 `/tmp/gw2a-key`（面板「设置」页可查完整值） |
 | 备份 | `/opt/gw2a-backup/` |
 

@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS requests (
     upstream_model  TEXT,
     proxy_id        INTEGER,
     proxy_name      TEXT,
+    egress_ip       TEXT,
     account_id      INTEGER,
     account_label   TEXT,
     status          INTEGER NOT NULL,
@@ -167,6 +168,9 @@ func getDB() *dbx {
 			_, _ = conn.Exec(`ALTER TABLE requests ADD COLUMN upstream_model TEXT`)
 			_, _ = conn.Exec(`ALTER TABLE requests ADD COLUMN account_id INTEGER`)
 			_, _ = conn.Exec(`ALTER TABLE requests ADD COLUMN account_label TEXT`)
+			// egress_ip：本次请求实际出网 IP（resin 从 SOCKS5 BND.ADDR 回填）。
+			// 老库补这一列；新库建表时已带上，重复 ALTER 报错被忽略。
+			_, _ = conn.Exec(`ALTER TABLE requests ADD COLUMN egress_ip TEXT`)
 			_, _ = conn.Exec(`ALTER TABLE accounts ADD COLUMN proxy_id INTEGER NOT NULL DEFAULT 0`)
 			_, _ = conn.Exec(`ALTER TABLE requests DROP COLUMN prompt_preview`)
 			_, _ = conn.Exec(`ALTER TABLE requests DROP COLUMN response_preview`)
@@ -190,6 +194,7 @@ type RequestRow struct {
 	UpstreamModel string `json:"upstream_model"`
 	ProxyID       *int64 `json:"proxy_id"`
 	ProxyName     string `json:"proxy_name"`
+	EgressIP      string `json:"egress_ip"`
 	AccountID     *int64 `json:"account_id"`
 	AccountLabel  string `json:"account_label"`
 	Status        int    `json:"status"`
@@ -206,12 +211,12 @@ type RequestRow struct {
 
 func insertRequest(r *RequestRow) {
 	_, err := getDB().Exec(`INSERT INTO requests
-        (ts, model, upstream_model, proxy_id, proxy_name, account_id, account_label,
+        (ts, model, upstream_model, proxy_id, proxy_name, egress_ip, account_id, account_label,
          status, error, ttfb_ms, total_ms,
          prompt_chars, response_chars, prompt_tokens, output_tokens,
          endpoint, stream)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		r.TS, r.Model, r.UpstreamModel, r.ProxyID, r.ProxyName, r.AccountID, r.AccountLabel,
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		r.TS, r.Model, r.UpstreamModel, r.ProxyID, r.ProxyName, r.EgressIP, r.AccountID, r.AccountLabel,
 		r.Status, r.Error, r.TTFBMs, r.TotalMs,
 		r.PromptChars, r.ResponseChars, r.PromptTokens, r.OutputTokens,
 		r.Endpoint, r.Stream)
